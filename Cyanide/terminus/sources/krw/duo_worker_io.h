@@ -19,7 +19,12 @@ typedef struct {
     uint64_t triggerValue;
     uint64_t restoreAddress[2];
     uint64_t restoreValue[2];
-    uint64_t reserved[2];
+    /* Optional CPU pending-AST propagation for the active target thread.
+     * kickPacked: [15:0] thread_machine_cpu_data offset,
+     * [31:16] cpu_active_thread offset, [47:32] cpu_pending_ast offset,
+     * [63:48] AST_GUARD bit value. Zero disables the kick. */
+    uint64_t kickThread;
+    uint64_t kickPacked;
 } RCDuoTROPostWakePlan;
 
 typedef struct {

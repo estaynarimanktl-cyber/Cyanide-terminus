@@ -765,6 +765,62 @@ static BOOL RCIOWorkerWaitCommandFrame(int client, uint32_t sequence,
     return valid;
 }
 
+static int RCIOWorkerKickPendingAST(
+    const RCDuoTROPostWakePlan *postWake,
+    const KRWDuoRemoteCallOffsets *o) {
+    (void)o;
+    uint64_t packed = postWake->kickPacked;
+    uint64_t cpuDataOff = packed & 0xffff;
+    uint64_t activeOff = (packed >> 16) & 0xffff;
+    uint64_t pendingOff = (packed >> 32) & 0xffff;
+    uint32_t guard = (uint32_t)((packed >> 48) & 0xffff);
+    uint64_t cpuRaw = 0;
+    int status = krw_kreadbuf(postWake->kickThread + cpuDataOff,
+                              &cpuRaw, sizeof(cpuRaw));
+    uint64_t cpu = RCDuoWorkerCanonicalizePointer(cpuRaw);
+    fprintf(stderr,
+        "RC DUO WORKER_IO post_wake_kick_cpu thread=0x%016llx offset=0x%llx raw=0x%016llx cpu=0x%016llx status=%d\n",
+        postWake->kickThread, cpuDataOff, cpuRaw, cpu, status);
+    if (status != KRWStatusOK || !RCDuoWorkerIsKernelPointer(cpu))
+        return KRWStatusPrimitiveFailed;
+    uint64_t activeRaw = 0;
+    status = krw_kreadbuf(cpu + activeOff, &activeRaw, sizeof(activeRaw));
+    uint64_t active = RCDuoWorkerCanonicalizePointer(activeRaw);
+    BOOL isActive = status == KRWStatusOK &&
+        RCDuoWorkerIsKernelPointer(active) &&
+        active == postWake->kickThread;
+    fprintf(stderr,
+        "RC DUO WORKER_IO post_wake_kick_active cpu=0x%016llx offset=0x%llx raw=0x%016llx active=0x%016llx match=%d status=%d\n",
+        cpu, activeOff, activeRaw, active, isActive, status);
+    if (status != KRWStatusOK) return status;
+    if (!isActive) return KRWStatusInvalidArgument;
+    uint32_t pending = 0;
+    status = krw_kreadbuf(cpu + pendingOff, &pending, sizeof(pending));
+    fprintf(stderr,
+        "RC DUO WORKER_IO post_wake_kick_pending cpu=0x%016llx offset=0x%llx value=0x%08x guard=0x%08x status=%d\n",
+        cpu, pendingOff, pending, guard, status);
+    if (status != KRWStatusOK) return status;
+    uint32_t updated = pending | guard;
+    if (updated == pending) return KRWStatusOK;
+    status = krw_kwritebuf(cpu + pendingOff, &updated, sizeof(updated));
+    fprintf(stderr,
+        "RC DUO WORKER_IO post_wake_kick_write cpu=0x%016llx offset=0x%llx value=0x%08x status=%d\n",
+        cpu, pendingOff, updated, status);
+    if (status != KRWStatusOK) return status;
+    uint32_t readback = 0;
+    status = krw_kreadbuf(cpu + pendingOff, &readback, sizeof(readback));
+    if (status != KRWStatusOK || readback != updated) {
+        fprintf(stderr,
+            "RC DUO WORKER_IO post_wake_kick_readback offset=0x%llx expected=0x%08x got=0x%08x status=%d\n",
+            pendingOff, updated, readback, status);
+        return status != KRWStatusOK ? status : KRWStatusVerificationFailed;
+    }
+    fprintf(stderr,
+        "RC DUO WORKER_IO post_wake_kick_readback offset=0x%llx value=0x%08x verified=1\n",
+        pendingOff, readback);
+    return KRWStatusOK;
+}
+
 static int RCIOWorkerRestorePostWake(
     const RCDuoTROPostWakePlan *postWake,
     const KRWDuoRemoteCallOffsets *o) {
@@ -809,8 +865,6 @@ static BOOL RCIOWorkerTROScript(
     if (hasPostWake) {
         postWakeValid = (plan.postWake.triggerAddress & 7) == 0 &&
             RCIOIsKernelPointer(plan.postWake.triggerAddress) &&
-            plan.postWake.reserved[0] == 0 &&
-            plan.postWake.reserved[1] == 0 &&
             (plan.behavior ==
                  (EXCEPTION_DEFAULT | MACH_EXCEPTION_CODES) ||
              plan.behavior ==
@@ -820,10 +874,31 @@ static BOOL RCIOWorkerTROScript(
                 (plan.postWake.restoreAddress[i] & 7) == 0 &&
                 RCIOIsKernelPointer(plan.postWake.restoreAddress[i]);
         }
+        BOOL kickAny = plan.postWake.kickThread != 0 ||
+            plan.postWake.kickPacked != 0;
+        if (kickAny) {
+            uint64_t packed = plan.postWake.kickPacked;
+            uint64_t cpuDataOff = packed & 0xffff;
+            uint64_t activeOff = (packed >> 16) & 0xffff;
+            uint64_t pendingOff = (packed >> 32) & 0xffff;
+            uint64_t guard = (packed >> 48) & 0xffff;
+            postWakeValid = postWakeValid &&
+                RCIOIsKernelPointer(plan.postWake.kickThread) &&
+                cpuDataOff != 0 && cpuDataOff < 0x1000 &&
+                activeOff != 0 && activeOff < 0x1000 &&
+                (activeOff & 7) == 0 &&
+                pendingOff != 0 && pendingOff < 0x1000 &&
+                (pendingOff & 3) == 0 &&
+                guard != 0;
+        } else {
+            postWakeValid = postWakeValid &&
+                plan.postWake.kickThread == 0 &&
+                plan.postWake.kickPacked == 0;
+        }
     } else {
         postWakeValid = plan.postWake.triggerValue == 0 &&
-            plan.postWake.reserved[0] == 0 &&
-            plan.postWake.reserved[1] == 0;
+            plan.postWake.kickThread == 0 &&
+            plan.postWake.kickPacked == 0;
         for (unsigned i = 0; i < 2 && postWakeValid; ++i) {
             postWakeValid = plan.postWake.restoreAddress[i] == 0 &&
                 plan.postWake.restoreValue[i] == 0;
@@ -1140,6 +1215,11 @@ complete:;
         finalStatus);
     if (finalStatus == KRWStatusOK) {
         result.flags |= RCDuoTROResultTriggered;
+        if (plan.postWake.kickPacked != 0) {
+            int kickStatus = RCIOWorkerKickPendingAST(&plan.postWake, o);
+            fprintf(stderr,
+                "RC DUO WORKER_IO post_wake_kick status=%d\n", kickStatus);
+        }
         finalStatus = krw_transport_quiesce(180000);
         fprintf(stderr,
             "RC DUO WORKER_IO post_wake_trigger_quiesce status=%d\n",

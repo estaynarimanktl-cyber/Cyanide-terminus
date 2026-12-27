@@ -15,6 +15,11 @@ extern uint32_t TerminusResolvedThreadTROOffset;
 extern uint32_t TerminusResolvedThreadROTaskOffset;
 extern uint32_t TerminusResolvedTaskSharedSlideOffset;
 
+/* Duo Lab experiment toggle: on Phone14/24A446, use the A15 profile's
+ * thread_rop_pid/thread_jop_pid offsets (0x1c8/0x1d0) instead of the Phone16
+ * table's 0x1d0/0x1d8. Defined in duo_milestone.m. */
+extern int KRWDuoExperimentA15MachineKeysActive(void);
+
 /*
  * iPhone19,4 / 24A94425 only.
  *
@@ -495,6 +500,17 @@ KRWDuoRemoteCallOffsetsForCurrentTarget(void)
         }
         if (TerminusResolvedThreadROTaskOffset) {
             offsets.thread_ro_task = TerminusResolvedThreadROTaskOffset;
+        }
+        if (KRWDuoExperimentA15MachineKeysActive()) {
+            static dispatch_once_t a15Once;
+            static KRWDuoRemoteCallOffsets a15Offsets;
+            dispatch_once(&a15Once, ^{
+                a15Offsets = offsets;
+                /* prof147 (A15/24A446): thread_rop_pid 0x1c8, jop_pid 0x1d0. */
+                a15Offsets.thread_rop_pid = 0x1c8;
+                a15Offsets.thread_jop_pid = 0x1d0;
+            });
+            return &a15Offsets;
         }
         return &offsets;
     }

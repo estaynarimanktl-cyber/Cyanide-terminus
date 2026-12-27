@@ -11,6 +11,7 @@
 #import "SystemInfoViewController.h"
 #import "CleanerViewController.h"
 #import "LaraViewController.h"
+#import "DuoLabViewController.h"
 #import "tweaks/daemon_catalog.h"
 #import <dirent.h>
 #import <dlfcn.h>
@@ -16000,6 +16001,7 @@ UIViewController *settings_make_daemons_viewer(void)
         @{ @"title": @"Font Overwrite",   @"icon": @"textformat",            @"color": [UIColor systemPurpleColor], @"section": @(-1), @"custom": @"lara", @"lara": @(LaraToolFonts) },
         @{ @"title": @"MobileGestalt",    @"icon": @"cpu.fill",              @"color": [UIColor systemRedColor],    @"section": @(-1), @"custom": @"lara", @"lara": @(-1), @"mg": @YES },
         @{ @"title": @"Tendies Wallpapers", @"icon": @"photo.on.rectangle.angled", @"color": [UIColor systemCyanColor], @"section": @(-1), @"custom": @"lara", @"lara": @(-1), @"tendies": @YES },
+        @{ @"title": @"Duo Lab",           @"icon": @"flask.fill",             @"color": [UIColor systemBrownColor],  @"section": @(-1), @"custom": @"duo_lab" },
     ];
 }
 
@@ -20336,6 +20338,10 @@ void cyanide_present_contact(UIViewController *host)
             case RootSectionWarning:
                 return;
             case RootSectionLara: {
+                if ([self.laraRows[indexPath.row][@"custom"] isEqualToString:@"duo_lab"]) {
+                    [self.navigationController pushViewController:[DuoLabViewController new] animated:YES];
+                    return;
+                }
                 if ([self.laraRows[indexPath.row][@"mg"] boolValue]) {
                     [self.navigationController pushViewController:[MobileGestaltViewController new] animated:YES];
                     return;

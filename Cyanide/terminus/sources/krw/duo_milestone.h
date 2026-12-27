@@ -8,6 +8,23 @@ NS_ASSUME_NONNULL_BEGIN
 /// True only for exact, statically verified arm64e.x1 layouts.
 FOUNDATION_EXPORT BOOL krw_duo_remotecall_milestone_is_supported(void);
 
+/// Duo Lab experiment configuration. Applied to the next RemoteCall attempt.
+/// threadSelect: 0 = caller default (general session uses non-main), 1 = main,
+/// 2 = non-main, 3 = bounded active-thread scan.
+typedef struct {
+    int32_t threadSelect;
+    int32_t machineKeysA15;
+    int32_t propagateCpuPendingAST;
+    int32_t reserved;
+} KRWDuoExperimentConfig;
+
+FOUNDATION_EXPORT void krw_duo_experiment_config_reset(void);
+FOUNDATION_EXPORT void krw_duo_experiment_config_get(
+    KRWDuoExperimentConfig *out);
+FOUNDATION_EXPORT void krw_duo_experiment_config_set(
+    const KRWDuoExperimentConfig *config);
+FOUNDATION_EXPORT int KRWDuoExperimentA15MachineKeysActive(void);
+
 /// Layout-correct pointer helpers for the worker-side TRO script.
 FOUNDATION_EXPORT BOOL RCDuoWorkerIsKernelPointer(uint64_t value);
 FOUNDATION_EXPORT uint64_t RCDuoWorkerCanonicalizePointer(uint64_t raw);
