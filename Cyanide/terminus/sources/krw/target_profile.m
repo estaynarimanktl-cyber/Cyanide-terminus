@@ -1018,7 +1018,9 @@ static const KRWTargetProfile kProfiles[] = {
         .zeroTemplateSize = 81920,
         .zeroTemplateSHA256 =
             "c12e9328a4a7a0c16a402ad9a9706ba77c3a480853ebaab8f4db116c8747b83d",
-        .zeroMapCount = 1,
+        // zero_h18 topology carries two maps (low=2 high=2), as in every
+        // other zero_h18 row above.
+        .zeroMapCount = 2,
     },
 };
 
