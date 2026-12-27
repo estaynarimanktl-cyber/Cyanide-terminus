@@ -37,6 +37,7 @@
 #import "tweaks/nsbar.h"
 #import "tweaks/nicebarlite.h"
 #import "tweaks/axonlite.h"
+#import "tweaks/anitime.h"
 #import "tweaks/darksword_tweaks.h"
 #import "tweaks/darksword_drag.h"
 #import "tweaks/darksword_ota.h"
@@ -606,6 +607,7 @@ static NSString * const kSettingsNiceBarLiteLayoutCenterX = @"NiceBarLiteLayoutC
 
 
 NSString * const kSettingsAxonLiteEnabled = @"AxonLiteEnabled";
+NSString * const kSettingsAniTimeEnabled = @"AniTimeEnabled";
 
 NSString * const kSettingsAppSwitcherGridEnabled = @"AppSwitcherGridEnabled";
 NSString * const kSettingsFloatingDockEnabled = @"FloatingDockEnabled";
@@ -785,6 +787,8 @@ static volatile int g_nicebarlite_live_running = 0;
 static volatile int g_nicebarlite_live_stop_requested = 0;
 static volatile int g_axonlite_live_running = 0;
 static volatile int g_axonlite_live_stop_requested = 0;
+static volatile int g_anitime_live_running = 0;
+static volatile int g_anitime_live_stop_requested = 0;
 static volatile int g_gravitylite_background_armed = 0;
 static volatile int g_gravitylite_start_worker_running = 0;
 static volatile int g_gravity_motion_stop_requested = 1;
@@ -902,6 +906,7 @@ static void settings_request_labels_stop(void) { g_labels_live_stop_requested = 
 static void settings_request_nsbar_stop(void) { g_nsbar_live_stop_requested = 1; }
 static void settings_request_nicebarlite_stop(void) { g_nicebarlite_live_stop_requested = 1; }
 static void settings_request_axonlite_stop(void) { g_axonlite_live_stop_requested = 1; }
+static void settings_request_anitime_stop(void) { g_anitime_live_stop_requested = 1; }
 static void settings_request_themer_stop(void) { g_themer_live_stop_requested = 1; }
 static void settings_request_gravitylite_stop(void)
 {
@@ -935,6 +940,7 @@ static void settings_labels_forget_remote_state(void) { }
 static BOOL settings_nsbar_running(void) { return g_nsbar_live_running != 0; }
 static BOOL settings_nicebarlite_running(void) { return g_nicebarlite_live_running != 0; }
 static BOOL settings_axonlite_running(void) { return g_axonlite_live_running != 0; }
+static BOOL settings_anitime_running(void) { return g_anitime_live_running != 0; }
 static BOOL settings_themer_running(void) { return g_themer_live_running != 0 || g_themer_repair_running != 0; }
 static BOOL settings_livewp_running(void) { return g_livewp_live_running != 0; }
 
@@ -960,6 +966,12 @@ static bool settings_stop_axonlite_registered(BOOL springboardWillDie)
 {
     return springboardWillDie ? axonlite_stop_in_session_fast()
                               : axonlite_stop_in_session();
+}
+
+static bool settings_stop_anitime_registered(BOOL springboardWillDie)
+{
+    return springboardWillDie ? anitime_stop_in_session_fast()
+                              : anitime_stop_in_session();
 }
 
 static bool settings_stop_appswitchergrid_registered(BOOL springboardWillDie)
@@ -1118,6 +1130,7 @@ static void settings_each_springboard_cleanup_entry(void (^block)(const Settings
         { kSettingsNSBarEnabled, "NSBar", settings_request_nsbar_stop, settings_stop_nsbar_registered, nsbar_forget_remote_state, settings_nsbar_running, YES, YES },
         { kSettingsNiceBarLiteEnabled, "NiceBar Lite", settings_request_nicebarlite_stop, settings_stop_nicebarlite_registered, nicebarlite_forget_remote_state, settings_nicebarlite_running, YES, YES },
         { kSettingsAxonLiteEnabled, "Axon Lite", settings_request_axonlite_stop, settings_stop_axonlite_registered, axonlite_forget_remote_state, settings_axonlite_running, YES, YES },
+        { kSettingsAniTimeEnabled, "AniTime", settings_request_anitime_stop, settings_stop_anitime_registered, anitime_forget_remote_state, settings_anitime_running, YES, YES },
         { kSettingsAppSwitcherGridEnabled, "App Switcher Grid", NULL, settings_stop_appswitchergrid_registered, appswitchergrid_forget_remote_state, NULL, YES, YES },
         // BOTH NO, like Hide Labels: the iPad Dock lives in SpringBoard on its
         // own and doesn't need the RemoteCall session pinned open (which left
@@ -6692,6 +6705,91 @@ static void settings_start_axonlite_live_loop(void)
     });
 }
 
+static const useconds_t kAniTimeLiveIntervalUS = 1000000;
+static const useconds_t kAniTimeLiveBackgroundIntervalUS = 2000000;
+static const NSUInteger kAniTimeLiveMaxTicks = 200000;
+
+static void settings_start_anitime_live_loop(void)
+{
+    if (!settings_device_supported()) return;
+    if (settings_cleanup_in_progress()) return;
+
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    if (![d boolForKey:kSettingsAniTimeEnabled]) return;
+    if (!g_springboard_rc_ready) return;
+
+    if (__sync_lock_test_and_set(&g_anitime_live_running, 1)) {
+        printf("[SETTINGS] AniTime live loop already running\n");
+        return;
+    }
+    g_anitime_live_stop_requested = 0;
+
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        NSUInteger tick = 0;
+        NSUInteger failures = 0;
+        BOOL pausedForUnavailableScreen = NO;
+        printf("[SETTINGS] AniTime live loop started\n");
+        @try {
+            while ([d boolForKey:kSettingsAniTimeEnabled] &&
+                   !settings_cleanup_in_progress() &&
+                   !g_anitime_live_stop_requested &&
+                   tick < kAniTimeLiveMaxTicks) {
+                useconds_t intervalUS = settings_live_interval(kAniTimeLiveIntervalUS,
+                                                               kAniTimeLiveBackgroundIntervalUS);
+                // Screen blanked: SpringBoard tears down cover-sheet views,
+                // so pause locally and resume on wake (digits re-sync then).
+                if (!settings_axonlite_can_poll_springboard()) {
+                    if (!pausedForUnavailableScreen) {
+                        pausedForUnavailableScreen = YES;
+                        printf("[SETTINGS] AniTime paused while %s\n",
+                               settings_axonlite_pause_reason());
+                    }
+                    settings_live_loop_sleep_interruptible(0,
+                                                           intervalUS,
+                                                           &g_anitime_live_stop_requested);
+                    continue;
+                }
+                if (pausedForUnavailableScreen) {
+                    pausedForUnavailableScreen = NO;
+                    printf("[SETTINGS] AniTime resumed after screen wake\n");
+                }
+
+                bool ok = false;
+                @synchronized (settings_rc_lock()) {
+                    if (g_anitime_live_stop_requested) break;
+                    if (!g_springboard_rc_ready) {
+                        printf("[SETTINGS] AniTime loop has no SpringBoard RemoteCall session\n");
+                        failures++;
+                        break;
+                    }
+                    ok = anitime_tick_in_session();
+                }
+
+                if (ok) {
+                    failures = 0;
+                } else {
+                    failures++;
+                    printf("[SETTINGS] AniTime tick failed tick=%lu failures=%lu\n",
+                           (unsigned long)tick, (unsigned long)failures);
+                    if (failures >= settings_live_failure_limit(3)) break;
+                }
+
+                tick++;
+                settings_live_loop_sleep_interruptible(0,
+                                                       settings_live_interval(kAniTimeLiveIntervalUS,
+                                                                              kAniTimeLiveBackgroundIntervalUS),
+                                                       &g_anitime_live_stop_requested);
+            }
+        } @finally {
+            printf("[SETTINGS] AniTime live loop exited ticks=%lu failures=%lu stop=%d\n",
+                   (unsigned long)tick,
+                   (unsigned long)failures,
+                   g_anitime_live_stop_requested);
+            __sync_lock_release(&g_anitime_live_running);
+        }
+    });
+}
+
 static void settings_start_themer_live_loop(void)
 {
     if (!settings_device_supported()) return;
@@ -7230,6 +7328,7 @@ void settings_application_did_enter_background(void)
          (settings_snowboardlite_live_repair_enabled(d) && g_springboard_rc_ready));
     BOOL anyLiveLoopNeeded =
         ([d boolForKey:kSettingsAxonLiteEnabled]    && g_springboard_rc_ready) ||
+        ([d boolForKey:kSettingsAniTimeEnabled]     && g_springboard_rc_ready) ||
         ([d boolForKey:kSettingsStatBarEnabled]     && g_springboard_rc_ready) ||
         ([d boolForKey:kSettingsNSBarEnabled]       && g_springboard_rc_ready) ||
         ([d boolForKey:kSettingsNiceBarLiteEnabled] && g_springboard_rc_ready) ||
@@ -8461,6 +8560,11 @@ static BOOL settings_key_is_axonlite(NSString *key)
     return [key isEqualToString:kSettingsAxonLiteEnabled];
 }
 
+static BOOL settings_key_is_anitime(NSString *key)
+{
+    return [key isEqualToString:kSettingsAniTimeEnabled];
+}
+
 static BOOL settings_key_is_appswitchergrid(NSString *key)
 {
     return [key isEqualToString:kSettingsAppSwitcherGridEnabled];
@@ -9330,6 +9434,34 @@ static void settings_schedule_live_apply_for_key(NSString *key)
         return;
     }
 
+    if (settings_key_is_anitime(key)) {
+        if ([d boolForKey:kSettingsAniTimeEnabled] && g_springboard_rc_ready) {
+            dispatch_async(dispatch_get_global_queue(0, 0), ^{
+                @synchronized (settings_rc_lock()) {
+                    if (settings_cleanup_in_progress() || !g_springboard_rc_ready) return;
+                    bool ok = anitime_apply_in_session();
+                    settings_mark_tweak_applied(kSettingsAniTimeEnabled,
+                                                ok && [d boolForKey:kSettingsAniTimeEnabled]);
+                    printf("[SETTINGS] live AniTime apply result=%d\n", ok);
+                }
+                settings_start_anitime_live_loop();
+                settings_notify_package_queue_changed_async();
+            });
+        } else if (![d boolForKey:kSettingsAniTimeEnabled]) {
+            g_anitime_live_stop_requested = 1;
+            settings_mark_tweak_applied(kSettingsAniTimeEnabled, NO);
+            settings_notify_package_queue_changed_async();
+            if (g_springboard_rc_ready) {
+                dispatch_async(dispatch_get_global_queue(0, 0), ^{
+                    @synchronized (settings_rc_lock()) {
+                        if (g_springboard_rc_ready) anitime_stop_in_session();
+                    }
+                });
+            }
+        }
+        return;
+    }
+
     if (settings_key_is_statbar(key)) {
         if ([d boolForKey:kSettingsStatBarEnabled] && g_springboard_rc_ready) {
             dispatch_async(dispatch_get_global_queue(0, 0), ^{
@@ -9635,6 +9767,7 @@ void settings_register_defaults(void)
 
 
         kSettingsAxonLiteEnabled: @NO,
+        kSettingsAniTimeEnabled: @NO,
 
 
         kSettingsFastLockXLiteEnabled: @NO,
@@ -9916,6 +10049,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL nsBarEnabled = [d boolForKey:kSettingsNSBarEnabled];
             BOOL niceBarLiteEnabled = [d boolForKey:kSettingsNiceBarLiteEnabled];
             BOOL axonLiteEnabled = [d boolForKey:kSettingsAxonLiteEnabled];
+            BOOL aniTimeEnabled = [d boolForKey:kSettingsAniTimeEnabled];
             BOOL appSwitcherGridEnabled = [d boolForKey:kSettingsAppSwitcherGridEnabled];
             BOOL floatingDockEnabled = [d boolForKey:kSettingsFloatingDockEnabled];
             BOOL lockedPreviewsEnabled = [d boolForKey:kSettingsLockedPreviewsEnabled];
@@ -9931,6 +10065,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL runNSBar = settings_enabled_tweak_should_run(d, kSettingsNSBarEnabled, springBoardPendingOnly);
             BOOL runNiceBarLite = settings_enabled_tweak_should_run(d, kSettingsNiceBarLiteEnabled, springBoardPendingOnly);
             BOOL runAxonLite = settings_enabled_tweak_should_run(d, kSettingsAxonLiteEnabled, springBoardPendingOnly);
+            BOOL runAniTime = settings_enabled_tweak_should_run(d, kSettingsAniTimeEnabled, springBoardPendingOnly);
             BOOL runAppSwitcherGrid = settings_enabled_tweak_should_run(d, kSettingsAppSwitcherGridEnabled, springBoardPendingOnly);
             BOOL runFloatingDock = settings_enabled_tweak_should_run(d, kSettingsFloatingDockEnabled, springBoardPendingOnly);
             BOOL runLockedPreviews = settings_enabled_tweak_should_run(d, kSettingsLockedPreviewsEnabled, springBoardPendingOnly);
@@ -10712,6 +10847,17 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                         if (!ok && !deferred) [runWarnings addObject:@"Axon Lite"];
                     }
 
+                    if (runAniTime) {
+                        settings_progress(&step, total, "Starting AniTime lockscreen clock");
+                        bool ok = anitime_apply_in_session();
+                        settings_mark_tweak_applied(kSettingsAniTimeEnabled,
+                                                    ok && [d boolForKey:kSettingsAniTimeEnabled]);
+                        printf("[SETTINGS] AniTime result=%d\n", ok);
+                        log_user("%s AniTime %s.\n",
+                                 ok ? "[OK]" : "[WARN]",
+                                 ok ? "anime lockscreen clock active" : "did not start cleanly");
+                        if (!ok) [runWarnings addObject:@"AniTime"];
+                    }
 
                     if (runAppSwitcherGrid) {
                         settings_progress(&step, total, "Enabling App Switcher Grid");
@@ -10976,6 +11122,11 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                     settings_start_axonlite_live_loop();
                 } else if (!axonLiteEnabled) {
                     g_axonlite_live_stop_requested = 1;
+                }
+                if (runAniTime) {
+                    settings_start_anitime_live_loop();
+                } else if (!aniTimeEnabled) {
+                    g_anitime_live_stop_requested = 1;
                 }
             }
 

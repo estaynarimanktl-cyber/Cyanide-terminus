@@ -137,6 +137,7 @@ extern NSString * const kSettingsNiceBarLiteEnabled;
 
 
 extern NSString * const kSettingsAxonLiteEnabled;
+extern NSString * const kSettingsAniTimeEnabled;
 
 extern NSString * const kSettingsAppSwitcherGridEnabled;
 extern NSString * const kSettingsFloatingDockEnabled;

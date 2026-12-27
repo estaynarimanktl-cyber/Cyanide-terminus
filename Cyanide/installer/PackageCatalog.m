@@ -250,6 +250,18 @@ static const NSInteger kSecAutomationBanners = SectionAutomationBanners;
                                           isNew:NO];
         axon.unstableWarning = @"⚠️ Experimental: work-in-progress. Expect SpringBoard crashes, dropped notifications, layout glitches, and breakage between Cyanide builds. Don't rely on it for anything important.";
 
+        Package *aniTime = [[Package alloc] initWithIdentifier:@"com.darksword.anitime"
+                                            name:@"AniTime"
+                                shortDescription:@"Anime girls hold the digits of your lockscreen clock"
+                                 longDescription:@"Port of the AniTime jailbreak tweak: replaces the stock lockscreen time with anime characters holding each digit.\n\nCyanide keeps the RemoteCall session alive (keep-alive on), so after Apply the clock updates in SpringBoard; lock the phone and the anime time stays on the lockscreen. After a respring or reboot, open Cyanide and tap Apply Tweaks again.\n\nStatic digit pack v1 (animated GIF pack planned). If the digits sit in the wrong place, send the [ANITIME] log lines from the Log tab."
+                                         version:@"1.0"
+                                          author:@"yandevelop (port)"
+                                        category:@"Lock Screen"
+                                      symbolName:@"clock.badge.checkmark.fill"
+                                            kind:PackageInstallKindToggle
+                                      enabledKey:kSettingsAniTimeEnabled
+                                           isNew:YES];
+
 #if CYANIDE_EXPERIMENTAL_TWEAKS_AVAILABLE
 
 
@@ -651,6 +663,7 @@ static const NSInteger kSecAutomationBanners = SectionAutomationBanners;
 #if CYANIDE_EXPERIMENTAL_TWEAKS_AVAILABLE
 #endif
             axon,
+            aniTime,
             nanoRegistry,
             callRecordingSound,
             passcodeTheme,
